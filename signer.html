@@ -131,6 +131,20 @@
   let selectedTweaks = [];
   let maxProg = 0, curText = '', runStart = 0, beat = null, lastMove = 0;
   let bands = { up: [0, 60], dl: [60, 75], sign: [75, 99] };
+  let uploading = false;
+
+  /* ---------- Persist the running job so it survives page switches ---------- */
+  const JOB_KEY = 'signhub.activeJob';
+  const JOB_MAX_AGE = 60 * 60 * 1000;
+  function saveJob(job) { try { localStorage.setItem(JOB_KEY, JSON.stringify(job)); } catch (_) {} }
+  function clearJob() { try { localStorage.removeItem(JOB_KEY); } catch (_) {} }
+  function loadJob() {
+    try {
+      const job = JSON.parse(localStorage.getItem(JOB_KEY) || 'null');
+      if (job && (job.statusUrl || job.streamUrl) && Date.now() - job.startedAt < JOB_MAX_AGE) return job;
+    } catch (_) {}
+    clearJob(); return null;
+  }
 
   /* ---------- Console ---------- */
   const conEl = $('console'), conLog = $('con-log');
@@ -206,7 +220,7 @@
     if (activeUpload && typeof activeUpload.abort === 'function') {
       try { activeUpload.abort(); } catch (_) {}
     }
-    activeUpload = null;
+    activeUpload = null; uploading = false;
   }
   function friendlyError(raw) {
     const message = String(raw || 'Something went wrong.').replace(/^Error:\s*/i, '').trim();
@@ -359,7 +373,7 @@
       } catch (e) { log(`Final status fetch failed: ${e.message}`, 'warn'); }
     }
     if (!data.job_id && jobId) data.job_id = jobId;
-    stopBeat(); progress(100); status('Done. IPA successfully signed.', 'ok');
+    clearJob(); stopBeat(); progress(100); status('Done. IPA successfully signed.', 'ok');
     showResult(data);
   }
 
@@ -372,6 +386,10 @@
     let payload;
     try { payload = JSON.parse(text); } catch (_) { log(text.slice(0, 500), 'err'); throw new Error('The signing service returned an unreadable response.'); }
     log(`Job started${payload.job_id ? ': ' + payload.job_id : ''}`, 'ok');
+    if (payload.stream_url || payload.status_url) {
+      saveJob({ jobId: payload.job_id, streamUrl: payload.stream_url, statusUrl: payload.status_url,
+                startedAt: Date.now(), bands });
+    }
     live('Waiting for the signing service');
     if (payload.stream_url) {
       await watchProgress(payload.stream_url, payload.status_url, payload.job_id, currentRun);
@@ -386,9 +404,9 @@
       const t0 = Date.now();
       const task = new tus.Upload(blob, {
         endpoint: TUS_ENDPOINT, chunkSize: 10 * 1024 * 1024, parallelUploads: 4,
-        retryDelays: [0, 1000, 3000, 5000],
+        retryDelays: [0, 1000, 3000, 5000], removeFingerprintOnSuccess: true,
         metadata: { filename, filetype: blob.type || 'application/octet-stream' },
-        onError: reject,
+        onError(err) { uploading = false; reject(err); },
         onProgress(uploaded, total) {
           if (currentRun !== runId) return;
           const pct = total ? uploaded / total * 100 : 0;
@@ -398,10 +416,14 @@
         },
         onSuccess() {
           if (currentRun !== runId) return reject(new Error('Upload cancelled.'));
-          stageBar('up', 100); log('Upload finished.', 'ok'); resolve(task.url);
+          uploading = false; stageBar('up', 100); log('Upload finished.', 'ok'); resolve(task.url);
         }
       });
-      activeUpload = task; task.start();
+      activeUpload = task; uploading = true;
+      task.findPreviousUploads().then(prev => {
+        if (prev.length) { log('Resuming a previous upload of this file…', 'ok'); task.resumeFromPreviousUpload(prev[0]); }
+        task.start();
+      }).catch(() => task.start());
     });
   }
   async function watchProgress(streamUrl, statusUrl, jobId, currentRun) {
@@ -458,7 +480,7 @@
   }
 
   async function submit() {
-    const currentRun = ++runId; cleanup(); hideResult(); busy(true); progress(0, true);
+    const currentRun = ++runId; cleanup(); clearJob(); hideResult(); busy(true); progress(0, true);
     lastBase = ''; lastPct = -100;
     runStart = Date.now(); maxProg = 0; startBeat();
     openConsole();
@@ -485,14 +507,14 @@
         await postSign(buildForm(uploadUrl, ipaFile.size, null), currentRun);
       }
     } catch (error) {
-      if (currentRun === runId) { progress(0, true); status(`Error: ${friendlyError(error.message || error)}`, 'err'); }
+      if (currentRun === runId) { clearJob(); progress(0, true); status(`Error: ${friendlyError(error.message || error)}`, 'err'); }
     } finally {
       if (currentRun === runId) { busy(false); stopBeat(); }
     }
   }
 
   function resetAll() {
-    ++runId; cleanup(); hideResult();
+    ++runId; cleanup(); clearJob(); hideResult();
     document.querySelectorAll('input').forEach(input => {
       if (['file', 'password', 'text', 'url'].includes(input.type)) input.value = '';
     });
@@ -519,6 +541,40 @@
   });
   $('con-install').addEventListener('click', () => { log('─── Install pressed (console) ───'); log(`Opening: ${$('con-install').href}`, 'ok'); });
   $('download-btn').addEventListener('click', () => { openConsole(); log(`Download pressed: ${$('download-btn').href}`); });
+  /* ---------- Resume a running job after switching pages ---------- */
+  async function resume(job) {
+    const currentRun = ++runId; cleanup(); hideResult(); busy(true); progress(0, true);
+    lastBase = ''; lastPct = -100; maxProg = 0; runStart = job.startedAt;
+    if (job.bands) bands = job.bands;
+    startBeat(); openConsole();
+    log(`─── Resuming job${job.jobId ? ' ' + job.jobId : ''} ───`);
+    status('Reconnecting to the signing job…');
+    try {
+      /* poll first: it also returns instantly if the job finished while we were away */
+      await poll(job.statusUrl, job.streamUrl, job.jobId, currentRun);
+    } catch (error) {
+      if (currentRun === runId) { clearJob(); progress(0, true); status(`Error: ${friendlyError(error.message || error)}`, 'err'); }
+    } finally {
+      if (currentRun === runId) { busy(false); stopBeat(); }
+    }
+  }
+  const savedJob = loadJob();
+  if (savedJob) resume(savedJob);
+  /* iOS restores pages from the back/forward cache with dead connections and stale state */
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    const job = loadJob();
+    if (job) { resume(job); return; }
+    if (signBtn.disabled) {
+      ++runId; cleanup(); stopBeat(); busy(false);
+      status('Interrupted. Press Sign IPA to continue (an unfinished upload will resume).', 'warn');
+    }
+  });
+  /* leaving mid-upload would cancel it: ask first (the signing itself is safe to leave) */
+  document.querySelectorAll('.tabbar a').forEach(a => a.addEventListener('click', event => {
+    if (uploading && !confirm('The IPA is still uploading. Leaving this page will interrupt it. Leave anyway?')) event.preventDefault();
+  }));
+  window.addEventListener('beforeunload', event => { if (uploading) { event.preventDefault(); event.returnValue = ''; } });
   log('Ready. Console logs appear here.');
 })();
 </script>
