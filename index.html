@@ -36,7 +36,7 @@
     <p>An <code>.ipa</code> file, a valid signing certificate with its password, and a matching provisioning profile. Don't have those? The <a href="certificates.html">Certificates</a> page has ready-made options, and the <a href="dns.html">DNS</a> page has DNS profiles.</p>
 
     <h3>Signing backend</h3>
-    <p>This site is only the interface. The actual signing is done by an external signing service, so your files and certificate password are sent to it. Only use certificates you are authorized to use, and never share your credentials publicly.</p>
+    <p>This site is only the interface. Signing runs on your own private broker (a free Cloudflare Worker and a temporary GitHub Actions runner), not a third-party signing API. Only use certificates you are authorized to use, and never share your credentials publicly.</p>
 
     <h3>Open source</h3>
     <p>SignHub is open source. You can read the code, report issues or contribute on <a href="https://github.com/suleyman13900/SignHub" target="_blank" rel="noopener">GitHub</a>.</p>

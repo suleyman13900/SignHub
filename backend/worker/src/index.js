@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { SignJWT, importPKCS8, createRemoteJWKSet, jwtVerify } from "jose";
 
@@ -68,6 +68,38 @@ async function verifyRunner(request, env) {
   }
   return payload;
 }
+
+/* Sources are either a direct browser upload or an HTTPS URL fetched by the
+   ephemeral Actions runner. Never fetch remote input from the Worker itself:
+   Workers have a 128 MB memory limit and IPAs can be several GB. */
+const LIMITS = { ipa: 5*1024*1024*1024, p12: 50*1024*1024, profile: 20*1024*1024 };
+const tweakSlot = slot => /^tweak_[0-7]$/.test(slot);
+function safeSourceUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || "")); } catch (_) { return null; }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== "https:" || u.username || u.password) return null;
+  if (u.port && u.port !== "443") return null;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return null;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return null;
+  return u.toString();
+}
+function checkFiles(body) {
+  if (!body || !Array.isArray(body.files) || body.files.length < 3 || body.files.length > 11) return "Invalid file list";
+  const slots = body.files.map(f => f && f.slot);
+  if (new Set(slots).size !== slots.length || !["ipa","p12","profile"].every(s => slots.includes(s))) return "Each required file slot must appear exactly once";
+  for (const f of body.files) {
+    const limit = LIMITS[f.slot] || (tweakSlot(f.slot) ? 100*1024*1024 : 0);
+    if (!limit) return "Invalid upload slot";
+    if (f.source === "url") {
+      if (!safeSourceUrl(f.url)) return `Invalid HTTPS URL for ${f.slot}`;
+    } else {
+      if (!Number.isSafeInteger(f.size) || f.size < 1 || f.size > limit) return `Invalid size for ${f.slot}`;
+    }
+  }
+  return null;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null,{headers:cors(env)});
@@ -76,23 +108,26 @@ export default {
     try {
       if (path === "/v1/jobs" && request.method === "POST") {
         const body = await request.json();
-        if (!Array.isArray(body.files) || body.files.length < 3 || body.files.length > 11) return fail("Invalid file list",400,env);
-        const allowed = new Set(["ipa","p12","profile", ...Array.from({length:8},(_,i)=>`tweak_${i}`)]);
-        const slots = body.files.map(f=>f.slot);
-        if (new Set(slots).size !== slots.length || !["ipa","p12","profile"].every(s=>slots.includes(s))) return fail("Each required file slot must appear exactly once",400,env);
-        const limits = {ipa:5*1024*1024*1024,p12:50*1024*1024,profile:20*1024*1024};
+        const invalid = checkFiles(body);
+        if (invalid) return fail(invalid,400,env);
         const id = random(18), owner = random(32), expires = Math.floor(Date.now()/1000)+86400;
         const ipHash = await sha((request.headers.get("CF-Connecting-IP") || "unknown") + env.OWNER_TOKEN_PEPPER);
         const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM jobs WHERE client_hash=? AND created_at>?").bind(ipHash,Math.floor(Date.now()/1000)-3600).first();
         if ((recent?.n || 0) >= 3) return fail("Rate limit reached. Try again in an hour.",429,env);
-        const uploads = {};
+        const uploads = {}, stored = {};
         for (const f of body.files) {
-          if (!allowed.has(f.slot) || !Number.isSafeInteger(f.size) || f.size < 1 || f.size > (limits[f.slot] || 100*1024*1024)) return fail("Invalid upload slot or size",400,env);
-          const objectKey = `jobs/${id}/input/${f.slot}`;
-          uploads[f.slot] = { key:objectKey, url:await signedPut(env,objectKey,f.type || "application/octet-stream") };
+          if (f.source === "url") {
+            const source = safeSourceUrl(f.url);
+            uploads[f.slot] = { source:"url", url:source };
+            stored[f.slot] = { source:"url", url:source };
+          } else {
+            const objectKey = `jobs/${id}/input/${f.slot}`;
+            uploads[f.slot] = { source:"upload", url:await signedPut(env,objectKey,"application/octet-stream"), size:f.size };
+            stored[f.slot] = { source:"upload", key:objectKey, size:f.size };
+          }
         }
         await env.DB.prepare("INSERT INTO jobs (id, owner_hash, client_hash, state, created_at, expires_at, uploads_json) VALUES (?, ?, ?, 'uploading', ?, ?, ?)")
-          .bind(id, await sha(owner+env.OWNER_TOKEN_PEPPER), ipHash, Math.floor(Date.now()/1000), expires, JSON.stringify(uploads)).run();
+          .bind(id, await sha(owner+env.OWNER_TOKEN_PEPPER), ipHash, Math.floor(Date.now()/1000), expires, JSON.stringify(stored)).run();
         return json({ job_id:id, owner_token:owner, expires_at:expires, uploads },201,env);
       }
       const match = path.match(/^\/v1\/jobs\/([A-Za-z0-9_-]+)(?:\/(complete|status))?$/);
@@ -103,13 +138,21 @@ export default {
         if (row.state !== "uploading") return fail("Job already submitted",409,env);
         const uploads = JSON.parse(row.uploads_json);
         for (const slot of ["ipa","p12","profile"]) {
-          if (!uploads[slot]) return fail("Required input missing",400,env);
-          await s3(env).send(new HeadObjectCommand({Bucket:env.R2_BUCKET,Key:uploads[slot].key}));
+          const item = uploads[slot];
+          if (!item) return fail("Required input missing",400,env);
+          if (item.source === "upload" && (!item.key || !(await s3(env).send(new HeadObjectCommand({Bucket:env.R2_BUCKET,Key:item.key}))))) return fail(`Upload missing for ${slot}`,400,env);
+          if (item.source === "url" && !safeSourceUrl(item.url)) return fail(`Invalid URL for ${slot}`,400,env);
         }
         if (typeof body.p12_password !== "string" || !body.p12_password || body.p12_password.length > 1024) return fail("P12 password required",400,env);
-        const metadata = { password:body.p12_password, settings:body.settings || {}, uploads };
-        await s3(env).send(new PutObjectCommand({Bucket:env.R2_BUCKET,Key:`jobs/${id}/metadata.enc`,Body:await encrypt(env,metadata),ContentType:"application/octet-stream"}));
-        await env.DB.prepare("UPDATE jobs SET state='queued' WHERE id=?").bind(id).run();
+        const settings = body.settings || {};
+        const clean = {
+          bundle_id: String(settings.bundle_id || "").slice(0,200),
+          bundle_name: String(settings.bundle_name || "").slice(0,200),
+          bundle_version: String(settings.bundle_version || "").slice(0,50),
+          tweaks_count: Math.max(0, Math.min(8, Number(settings.tweaks_count) || 0))
+        };
+        await s3(env).send(new PutObjectCommand({Bucket:env.R2_BUCKET,Key:`jobs/${id}/metadata.enc`,Body:await encrypt(env,{ password:body.p12_password, settings:clean, uploads }),ContentType:"application/octet-stream"}));
+        await env.DB.prepare("UPDATE jobs SET state='queued', stage='queued', progress=? WHERE id=?").bind(15,id).run();
         await dispatch(env,id);
         return json({ job_id:id, state:"queued", expires_at:row.expires_at },202,env);
       }
@@ -117,12 +160,13 @@ export default {
         const id=match[1], owner=(request.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"");
         const row=await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(id).first();
         if(!row || row.expires_at < Date.now()/1000 || !owner || await sha(owner+env.OWNER_TOKEN_PEPPER)!==row.owner_hash) return fail("Job not found",404,env);
-        const result={job_id:id,state:row.state,error:row.error || null,expires_at:row.expires_at};
+        const result={job_id:id,state:row.state,stage:row.stage || row.state,progress:row.progress || 0,error:row.error || null,expires_at:row.expires_at};
         if(row.state==="done") {
           result.download_url=await signedGet(env,`jobs/${id}/signed.ipa`,"signed.ipa");
           const token=owner;
           result.manifest_url=`${url.origin}/v1/jobs/${id}/manifest?token=${encodeURIComponent(token)}`;
           result.install_url=`itms-services://?action=download-manifest&url=${encodeURIComponent(result.manifest_url)}`;
+          if (row.app_info_json) result.app_info=JSON.parse(row.app_info_json);
         }
         return json(result,200,env);
       }
@@ -136,7 +180,7 @@ export default {
         const esc=v=>String(v||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
         const plist=`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>items</key><array><dict><key>assets</key><array><dict><key>kind</key><string>software-package</string><key>url</key><string>${esc(ipa)}</string></dict></array><key>metadata</key><dict><key>bundle-identifier</key><string>${esc(info.bundle_id)}</string><key>bundle-version</key><string>${esc(info.bundle_version)}</string><key>kind</key><string>software</string><key>title</key><string>${esc(info.bundle_name || "Signed app")}</string></dict></dict></array></dict></plist>`;
+<plist version="1.0"><dict><key>items</key><array><dict><key>assets</key><array><dict><key>kind</key><string>software-package</string><key>url</key><string>${esc(ipa)}</string></dict></array><key>metadata</key><dict><key>bundle-identifier</key><string>${esc(info.bundle_id)}</string><key>bundle-version</key><string>${esc(info.bundle_version || "1.0")}</string><key>kind</key><string>software</string><key>title</key><string>${esc(info.bundle_name || "Signed app")}</string></dict></dict></array></dict></plist>`;
         return new Response(plist,{headers:{...cors(env),"Content-Type":"application/xml","Cache-Control":"no-store"}});
       }
       if (path === "/internal/claim" && request.method === "POST") {
@@ -147,18 +191,31 @@ export default {
         const metaObj=await s3(env).send(new GetObjectCommand({Bucket:env.R2_BUCKET,Key:`jobs/${job_id}/metadata.enc`}));
         const meta=await decrypt(env, new Uint8Array(await metaObj.Body.transformToByteArray()));
         const inputs={};
-        for(const [slot,item] of Object.entries(meta.uploads)) inputs[slot]=await signedGet(env,item.key,`${slot}.bin`);
+        for(const [slot,item] of Object.entries(meta.uploads)) {
+          inputs[slot] = item.source === "url"
+            ? { url:item.url, remote:true, filename:`${slot}.bin` }
+            : { url:await signedGet(env,item.key,`${slot}.bin`), remote:false, filename:`${slot}.bin` };
+        }
         const resultKey=`jobs/${job_id}/signed.ipa`;
         const resultPut=await signedPut(env,resultKey,"application/octet-stream");
-        await env.DB.prepare("UPDATE jobs SET state='running' WHERE id=?").bind(job_id).run();
+        await env.DB.prepare("UPDATE jobs SET state='running', stage='downloading', progress=? WHERE id=?").bind(25,job_id).run();
         return json({job_id,inputs,password:meta.password,settings:meta.settings,result_put:resultPut,expires_at:row.expires_at},200,env);
+      }
+      if (path === "/internal/progress" && request.method === "POST") {
+        await verifyRunner(request,env);
+        const {job_id,stage,progress}=await request.json();
+        const stages = new Set(["downloading","signing"]);
+        if(!job_id || !stages.has(stage) || !Number.isFinite(Number(progress))) return fail("Invalid progress update",400,env);
+        await env.DB.prepare("UPDATE jobs SET stage=?, progress=? WHERE id=? AND state='running'")
+          .bind(stage,Math.max(0,Math.min(99,Math.round(Number(progress)))),job_id).run();
+        return json({ok:true},200,env);
       }
       if (path === "/internal/finish" && request.method === "POST") {
         await verifyRunner(request,env);
         const {job_id,state,error,app_info}=await request.json();
         if(!job_id || !["done","failed"].includes(state)) return fail("Invalid completion",400,env);
-        await env.DB.prepare("UPDATE jobs SET state=?, error=?, app_info_json=? WHERE id=? AND state='running'")
-          .bind(state,error ? String(error).slice(0,500) : null,app_info ? JSON.stringify(app_info) : null,job_id).run();
+        await env.DB.prepare("UPDATE jobs SET state=?, progress=?, error=?, app_info_json=? WHERE id=? AND state='running'")
+          .bind(state,state==="done"?100:0,error ? String(error).slice(0,500) : null,app_info ? JSON.stringify(app_info) : null,job_id).run();
         return json({ok:true},200,env);
       }
       return fail("Not found",404,env);
@@ -170,8 +227,8 @@ export default {
     const now=Math.floor(Date.now()/1000);
     const expired=await env.DB.prepare("SELECT id FROM jobs WHERE expires_at < ?").bind(now).all();
     for(const row of expired.results || []) {
-      const objects=await s3(env).send(new (await import("@aws-sdk/client-s3")).ListObjectsV2Command({Bucket:env.R2_BUCKET,Prefix:`jobs/${row.id}/`}));
-      for(const obj of objects.Contents || []) await s3(env).send(new (await import("@aws-sdk/client-s3")).DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:obj.Key}));
+      const objects=await s3(env).send(new ListObjectsV2Command({Bucket:env.R2_BUCKET,Prefix:`jobs/${row.id}/`}));
+      for(const obj of objects.Contents || []) await s3(env).send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:obj.Key}));
       await env.DB.prepare("DELETE FROM jobs WHERE id=?").bind(row.id).run();
     }
   }
