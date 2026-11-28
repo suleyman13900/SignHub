@@ -184,8 +184,11 @@
   function friendlyError(raw) {
     const message = String(raw || 'Something went wrong.').replace(/^Error:\s*/i, '').trim();
     const lower = message.toLowerCase();
-    if (lower.includes('mac verify failure')) return 'The P12 password appears to be incorrect.';
-    if (lower.includes('mobileprovision')) return 'The provisioning profile could not be read. Check the file.';
+    if (lower.includes('p12 password is incorrect') || lower.includes('p12 certificate could not be read') || lower.includes('mac verify failure'))
+      return 'The P12 password is incorrect or the file is not a valid P12 certificate.';
+    if (lower.includes('ipa file is invalid')) return 'The IPA file is invalid or not a real IPA archive.';
+    if (lower.includes('provisioning profile could not be used') || lower.includes('mobileprovision'))
+      return 'The provisioning profile could not be used. Check that it matches the certificate and app.';
     if (lower.includes('rate limit')) return 'Three jobs per hour are allowed. Try again later.';
     if (lower.includes('failed to fetch')) return 'Could not reach the broker. Check the Worker URL and network access.';
     return message;

@@ -63,7 +63,7 @@ Set `window.SIGNHUB_BROKER_URL` in the root `broker-config.js` to the deployed W
 1. Checks out the repository to use the helper scripts under `backend/worker/tools/`.
 2. Claims the job with a GitHub OIDC token and downloads every input with `tools/download_inputs.py`.
 3. If tweaks were supplied, installs LIEF and runs `tools/inject_tweaks.py` to add `LC_LOAD_DYLIB` entries for `.dylib` files (including `.dylib` files extracted from `.deb` payloads). The modified IPA is then re-signed.
-4. Builds Zsign, signs the IPA (applying optional bundle ID/name/version overrides), uploads the IPA to private Tigris and reports progress.
+4. Builds Zsign, converts the P12 to short-lived PEM key/certificate files with Homebrew OpenSSL, signs the IPA (applying optional bundle ID/name/version overrides), uploads the IPA to private Tigris and reports progress. The PEM conversion avoids PKCS#12 provider differences between the certificate export and the OpenSSL build used by Zsign.
 5. Reports completion with bundle metadata used to generate the OTA install manifest.
 
 Tweak injection is best-effort: a tweak that cannot be parsed fails the job rather than being silently ignored. Verify it on a real device with a test certificate before relying on it.

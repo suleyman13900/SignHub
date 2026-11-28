@@ -74,24 +74,21 @@ jobs:
         run: |
           set -euo pipefail
           bash "$GITHUB_WORKSPACE/backend/worker/tools/report_progress.sh" signing 55
-          CLAIM="$RUNNER_TEMP/signhub-claim.json"
           WORK="$RUNNER_TEMP/signhub"
-          IPA="$WORK/ipa"
-          P12="$WORK/p12"
-          PROFILE="$WORK/profile"
-          PASSWORD=$(jq -r .password "$CLAIM")
-          chmod 600 "$P12" "$PROFILE" "$IPA"
-          OUT="$WORK/signed.ipa"
-          ARGS=(-k "$P12" -p "$PASSWORD" -m "$PROFILE" -o "$OUT")
-          BUNDLE_ID=$(jq -r '.settings.bundle_id // empty' "$CLAIM")
-          APP_NAME=$(jq -r '.settings.bundle_name // empty' "$CLAIM")
-          VERSION=$(jq -r '.settings.bundle_version // empty' "$CLAIM")
-          [[ -n "$BUNDLE_ID" ]] && ARGS+=(-b "$BUNDLE_ID")
-          [[ -n "$APP_NAME" ]] && ARGS+=(-n "$APP_NAME")
-          [[ -n "$VERSION" ]] && ARGS+=(-r "$VERSION")
-          "$RUNNER_TEMP/zsign/bin/zsign" "${ARGS[@]}" "$IPA"
-          test -s "$OUT"
-          echo "signed=$OUT" >> "$GITHUB_OUTPUT"
+          ERROR_FILE="$RUNNER_TEMP/signhub-sign-error.txt"
+          set +e
+          bash "$GITHUB_WORKSPACE/backend/worker/tools/sign_ipa.sh" \
+            "$RUNNER_TEMP/signhub-claim.json" "$WORK" \
+            "$RUNNER_TEMP/zsign/bin/zsign" "$ERROR_FILE"
+          SIGN_RC=$?
+          set -e
+          if (( SIGN_RC != 0 )); then
+            if [[ -s "$ERROR_FILE" ]]; then
+              echo "error=$(cat "$ERROR_FILE")" >> "$GITHUB_OUTPUT"
+            fi
+            exit "$SIGN_RC"
+          fi
+          echo "signed=$WORK/signed.ipa" >> "$GITHUB_OUTPUT"
           bash "$GITHUB_WORKSPACE/backend/worker/tools/report_progress.sh" signing 90
       - name: Upload private result
         if: success()
@@ -101,14 +98,19 @@ jobs:
           curl --fail --silent --show-error -X PUT -H "Content-Type: application/octet-stream" --data-binary @"${{ steps.sign.outputs.signed }}" "$URL"
       - name: Report job status
         if: always()
+        env:
+          TWEAKS_ERROR: ${{ steps.tweaks.outputs.error }}
+          SIGN_ERROR: ${{ steps.sign.outputs.error }}
+          JOB_OUTCOME: ${{ job.status }}
         run: |
           set -euo pipefail
           TOKEN_JSON=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signhub-worker")
           OIDC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$TOKEN_JSON")
           echo "::add-mask::$OIDC"
-          if [[ "${{ job.status }}" == "success" ]]; then STATE=done; else STATE=failed; fi
+          if [[ "$JOB_OUTCOME" == "success" ]]; then STATE=done; else STATE=failed; fi
           APP_INFO='{}'
-          ERROR="${{ steps.tweaks.outputs.error || '' }}"
+          ERROR="$TWEAKS_ERROR"
+          if [[ -z "$ERROR" ]]; then ERROR="$SIGN_ERROR"; fi
           if [[ "$STATE" == "done" ]]; then
             APP_INFO=$(python3 - "${{ steps.sign.outputs.signed }}" <<'PY'
           import json, plistlib, sys, zipfile
