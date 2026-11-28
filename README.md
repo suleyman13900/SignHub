@@ -36,11 +36,11 @@ To sign and install an iOS application, you need:
 5. Press **Sign IPA** and wait for the status line to finish.
 6. Open the installation link in Safari on your iPhone or iPad.
 
-No third-party API is contacted by the signer. Files go straight into a private R2 bucket, a GitHub Actions macOS runner fetches the inputs and signs with Zsign, and the result is returned through short-lived links.
+No third-party API is contacted by the signer. Files go straight into a private Tigris bucket (free tier, no card required), a GitHub Actions macOS runner fetches the inputs and signs with Zsign, and the result is returned through short-lived links.
 
 ## Backend
 
-SignHub uses a private Cloudflare Worker + D1 + R2 broker and a GitHub Actions macOS signing workflow. All of these have free tiers suitable for personal use; you do not need to host a server.
+SignHub uses a private Cloudflare Worker + D1 + Tigris broker and a GitHub Actions macOS signing workflow. Cloudflare Workers/D1, Tigris Standard and GitHub Actions for a public repository all have card-free free tiers suitable for personal use; you do not need to host a server or provide payment details.
 
 Setup instructions, required secrets, GitHub App permissions, privacy behaviour and limitations are in [backend/worker/README.md](backend/worker/README.md). After deploying, set `window.SIGNHUB_BROKER_URL` in [broker-config.js](broker-config.js) to your Worker URL.
 

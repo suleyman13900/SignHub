@@ -6,19 +6,16 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "signhub-jobs"
-database_id = "SET_AFTER_CREATING_D1"
-
-[[r2_buckets]]
-binding = "FILES"
-bucket_name = "signhub-private-jobs"
+database_id = "e83a0707-0dba-44e3-bdc1-873777888fa3"
 
 [triggers]
 crons = ["15 * * * *"]
 
 [vars]
+STORAGE_ENDPOINT = "https://t3.storage.dev"
+STORAGE_BUCKET = "signhub-private-jobs"
 GITHUB_REPOSITORY = "suleyman13900/SignHub"
 GITHUB_REF = "refs/heads/main"
-R2_BUCKET = "signhub-private-jobs"
-GITHUB_APP_ID = "SET_ME"
-GITHUB_APP_INSTALLATION_ID = "SET_ME"
-ALLOWED_ORIGIN = "https://YOUR-SECURE-SITE.example"
+GITHUB_APP_ID = "5960253"
+GITHUB_APP_INSTALLATION_ID = "186667409"
+ALLOWED_ORIGIN = "https://suleyman13900.github.io"

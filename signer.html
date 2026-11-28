@@ -313,7 +313,7 @@
       xhr.onload = () => {
         uploading = false; if (activeXhr === xhr) activeXhr = null;
         if (xhr.status >= 200 && xhr.status < 300) resolve();
-        else reject(new Error(`Upload failed (HTTP ${xhr.status}). Check the R2 CORS settings.`));
+        else reject(new Error(`Upload failed (HTTP ${xhr.status}). Check the Tigris CORS settings.`));
       };
       xhr.onerror = () => { uploading = false; activeXhr = null; reject(new Error('Upload failed. Check your connection.')); };
       xhr.onabort = () => { uploading = false; activeXhr = null; reject(new Error('Upload cancelled.')); };

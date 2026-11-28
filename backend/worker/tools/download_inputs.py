@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download a claimed SignHub job's inputs on an ephemeral Actions runner.
 
-Uploaded slots use short-lived R2 URLs. URL slots are public HTTPS URLs that
+Uploaded slots use short-lived Tigris S3 URLs. URL slots are public HTTPS URLs that
 the runner fetches instead of the Worker (IPAs can be larger than Workers'
 memory limit). Both kinds are checked before curl is allowed to connect.
 """
