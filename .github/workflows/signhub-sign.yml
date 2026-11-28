@@ -12,6 +12,7 @@ permissions:
 env:
   BROKER_URL: ${{ vars.SIGNHUB_BROKER_URL }}
   JOB_ID: ${{ inputs.job_id }}
+  ZSIGN_COMMIT: 9299685bab7ef99827e06e5dfda93af747386590
 concurrency:
   group: signhub-${{ inputs.job_id }}
   cancel-in-progress: false
@@ -57,13 +58,17 @@ jobs:
           fi
           cp "$RUNNER_TEMP/signhub-injected.ipa" "$INPUT_DIR/ipa"
           bash "$GITHUB_WORKSPACE/backend/worker/tools/report_progress.sh" signing 50
-      - name: Build Zsign
+      - name: Build pinned Zsign
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/zhlynn/zsign.git "$RUNNER_TEMP/zsign"
-          cd "$RUNNER_TEMP/zsign"
-          make -j2
-          echo "$RUNNER_TEMP/zsign" >> "$GITHUB_PATH"
+          git init "$RUNNER_TEMP/zsign"
+          git -C "$RUNNER_TEMP/zsign" remote add origin https://github.com/zhlynn/zsign.git
+          git -C "$RUNNER_TEMP/zsign" fetch --depth 1 origin "$ZSIGN_COMMIT"
+          git -C "$RUNNER_TEMP/zsign" checkout --detach FETCH_HEAD
+          brew install --quiet pkg-config openssl
+          make -C "$RUNNER_TEMP/zsign/build/macos" clean
+          make -C "$RUNNER_TEMP/zsign/build/macos" -j2
+          test -x "$RUNNER_TEMP/zsign/bin/zsign"
       - name: Sign IPA
         id: sign
         run: |
@@ -83,8 +88,8 @@ jobs:
           VERSION=$(jq -r '.settings.bundle_version // empty' "$CLAIM")
           [[ -n "$BUNDLE_ID" ]] && ARGS+=(-b "$BUNDLE_ID")
           [[ -n "$APP_NAME" ]] && ARGS+=(-n "$APP_NAME")
-          [[ -n "$VERSION" ]] && ARGS+=(-v "$VERSION")
-          "$RUNNER_TEMP/zsign/zsign" "${ARGS[@]}" "$IPA"
+          [[ -n "$VERSION" ]] && ARGS+=(-r "$VERSION")
+          "$RUNNER_TEMP/zsign/bin/zsign" "${ARGS[@]}" "$IPA"
           test -s "$OUT"
           echo "signed=$OUT" >> "$GITHUB_OUTPUT"
           bash "$GITHUB_WORKSPACE/backend/worker/tools/report_progress.sh" signing 90

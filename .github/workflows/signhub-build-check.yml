@@ -12,9 +12,11 @@ concurrency:
 
 jobs:
   build-zsign:
-    name: Build Zsign on macOS
+    name: Build pinned Zsign on macOS
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      ZSIGN_COMMIT: 9299685bab7ef99827e06e5dfda93af747386590
     steps:
       - name: Check out SignHub
         uses: actions/checkout@v4
@@ -29,12 +31,15 @@ jobs:
       - name: Build Zsign
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/zhlynn/zsign.git "$RUNNER_TEMP/zsign"
-          cd "$RUNNER_TEMP/zsign"
-          make -j2
-          test -x ./zsign
-          file ./zsign
-          ./zsign --help > "$RUNNER_TEMP/zsign-help.txt" 2>&1 || true
+          git init "$RUNNER_TEMP/zsign"
+          git -C "$RUNNER_TEMP/zsign" remote add origin https://github.com/zhlynn/zsign.git
+          git -C "$RUNNER_TEMP/zsign" fetch --depth 1 origin "$ZSIGN_COMMIT"
+          git -C "$RUNNER_TEMP/zsign" checkout --detach FETCH_HEAD
+          brew install --quiet pkg-config openssl
+          make -C "$RUNNER_TEMP/zsign/build/macos" clean
+          make -C "$RUNNER_TEMP/zsign/build/macos" -j2
+          test -x "$RUNNER_TEMP/zsign/bin/zsign"
+          "$RUNNER_TEMP/zsign/bin/zsign" --help > "$RUNNER_TEMP/zsign-help.txt" 2>&1 || true
           test -s "$RUNNER_TEMP/zsign-help.txt"
 
       - name: Remove build files
