@@ -71,7 +71,10 @@ function all(sql, args) {
 
 function run(sql, args) {
   const changed = n => ({ meta: { changes: n } });
-  const id = args[args.length - 1];
+  // The same-run failure update binds the old claim as its final argument.
+  const id = sql.includes("state='failed'") && sql.includes("runner_claim=?") && args.length === 3
+    ? args[1]
+    : args[args.length - 1];
   if (sql.startsWith("INSERT INTO jobs")) {
     const [rowId, ownerHash, clientHash, createdAt, expiresAt, uploadsJson] = args;
     dbRows.set(rowId, {
@@ -85,6 +88,20 @@ function run(sql, args) {
   if (sql.includes("state='queued'") && sql.includes("state='uploading'")) {
     if (!r || r.state !== "uploading") return changed(0);
     r.state = "queued";
+    return changed(1);
+  }
+  if (sql.includes("WHERE id=? AND state='queued'") && sql.includes("state='failed'")) {
+    const target = dbRows.get(args[args.length - 1]);
+    if (!target || target.state !== "queued") return changed(0);
+    target.state = "failed"; target.error = args[0]; target.app_info_json = null;
+    target.runner_claim = null; target.progress = 0;
+    return changed(1);
+  }
+  if (sql.includes("WHERE id=? AND state='running' AND runner_claim=?") && sql.includes("state='failed'") && args.length === 3) {
+    const target = dbRows.get(args[1]);
+    if (!target || target.state !== "running" || target.runner_claim !== args[2]) return changed(0);
+    target.state = "failed"; target.error = args[0]; target.app_info_json = null;
+    target.runner_claim = null; target.progress = 0;
     return changed(1);
   }
   if (sql.includes("state='failed'") && sql.includes("error=?")) {
@@ -321,6 +338,39 @@ test("claim binds the job to one run and progress/finish require that run", asyn
   }), env, IDENTITY);
   assert.equal(done.status, 200);
   assert.equal(dbRows.get(data.job_id).state, "done");
+});
+
+test("a runner can fail a queued job when it could not claim", async () => {
+  const data = await createJob();
+  assert.equal((await completeJob(data)).status, 202);
+  assert.equal(dbRows.get(data.job_id).state, "queued");
+
+  const res = await finishJob(request("/internal/finish", {
+    method: "POST",
+    body: { job_id: data.job_id, state: "failed", error: "The claim request failed." }
+  }), env, IDENTITY);
+  assert.equal(res.status, 200);
+  assert.equal(dbRows.get(data.job_id).state, "failed");
+  assert.equal(dbRows.get(data.job_id).error, "The claim request failed.");
+  assert.equal(dbRows.get(data.job_id).runner_claim, null);
+});
+
+test("a later attempt of the same run can fail a job claimed by an earlier attempt", async () => {
+  const data = await createJob();
+  assert.equal((await completeJob(data)).status, 202);
+  const claim = await claimJob(request("/internal/claim", {
+    method: "POST", body: { job_id: data.job_id }
+  }), env, IDENTITY);
+  assert.equal(claim.status, 200);
+  assert.equal(dbRows.get(data.job_id).state, "running");
+
+  const rerun = await finishJob(request("/internal/finish", {
+    method: "POST",
+    body: { job_id: data.job_id, state: "failed", error: "Rerun failed." }
+  }), env, { ...IDENTITY, run_attempt: "2" });
+  assert.equal(rerun.status, 200);
+  assert.equal(dbRows.get(data.job_id).state, "failed");
+  assert.equal(dbRows.get(data.job_id).error, "Rerun failed.");
 });
 
 test("manifest requires the owner token and escapes app metadata", async () => {

@@ -27,10 +27,10 @@ jobs:
         id: claim
         run: |
           set -euo pipefail
-          TOKEN_JSON=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signhub-worker")
+          TOKEN_JSON=$(curl -fsS --retry 5 --retry-delay 5 --retry-max-time 120 --retry-connrefused -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signhub-worker")
           OIDC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$TOKEN_JSON")
           echo "::add-mask::$OIDC"
-          CLAIM=$(curl -fsS -X POST "$BROKER_URL/internal/claim" -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" --data "$(jq -n --arg id "$JOB_ID" '{job_id:$id}')")
+          CLAIM=$(curl -fsS --retry 8 --retry-delay 5 --retry-max-time 300 --retry-connrefused -X POST "$BROKER_URL/internal/claim" -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" --data "$(jq -n --arg id "$JOB_ID" '{job_id:$id}')")
           echo "$CLAIM" > "$RUNNER_TEMP/signhub-claim.json"
           echo "::add-mask::$(jq -r .password "$RUNNER_TEMP/signhub-claim.json")"
           echo "has_tweaks=$(jq -r '.settings.tweaks_count > 0' "$RUNNER_TEMP/signhub-claim.json")" >> "$GITHUB_OUTPUT"
@@ -95,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           URL=$(jq -r .result_put "$RUNNER_TEMP/signhub-claim.json")
-          curl --fail --silent --show-error -X PUT -H "Content-Type: application/octet-stream" --data-binary @"${{ steps.sign.outputs.signed }}" "$URL"
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 --retry-max-time 120 --retry-connrefused -X PUT -H "Content-Type: application/octet-stream" --data-binary @"${{ steps.sign.outputs.signed }}" "$URL"
       - name: Report job status
         if: always()
         env:
@@ -104,7 +104,7 @@ jobs:
           JOB_OUTCOME: ${{ job.status }}
         run: |
           set -euo pipefail
-          TOKEN_JSON=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signhub-worker")
+          TOKEN_JSON=$(curl -fsS --retry 5 --retry-delay 5 --retry-max-time 120 --retry-connrefused -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signhub-worker")
           OIDC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<< "$TOKEN_JSON")
           echo "::add-mask::$OIDC"
           if [[ "$JOB_OUTCOME" == "success" ]]; then STATE=done; else STATE=failed; fi
@@ -124,7 +124,7 @@ jobs:
             ERROR='Signing failed on the runner. Check the workflow log for details.'
           fi
           BODY=$(jq -n --arg id "$JOB_ID" --arg state "$STATE" --arg error "$ERROR" --argjson app_info "$APP_INFO" '{job_id:$id,state:$state,error:(if $error == "" then null else $error end),app_info:$app_info}')
-          curl -fsS -X POST "$BROKER_URL/internal/finish" -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" --data "$BODY"
+          curl -fsS --retry 8 --retry-delay 5 --retry-max-time 300 --retry-connrefused -X POST "$BROKER_URL/internal/finish" -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" --data "$BODY"
       - name: Remove temporary signing material
         if: always()
         run: |

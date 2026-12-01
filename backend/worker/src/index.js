@@ -10,6 +10,12 @@ const REQUIRED = ["ipa", "p12", "profile"];
 const CONTENT_TYPE = "application/octet-stream";
 const PLACEHOLDERS = /YOUR-|SET_ME|SET_AFTER|example/i;
 const STAGES = new Set(["downloading", "signing"]);
+// Reuse the GitHub Actions JWKS between requests. jose caches the keys, and a
+// bounded fetch timeout avoids a stalled JWKS request holding the whole claim.
+const RUNNER_JWKS = createRemoteJWKSet(
+  new URL("https://token.actions.githubusercontent.com/.well-known/jwks"),
+  { timeoutDuration: 5000, cooldownDuration: 30000, cacheMaxAge: 600000 }
+);
 
 class ClientError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -173,8 +179,7 @@ async function dispatch(env, jobId) {
 async function verifyRunner(request, env) {
   const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) throw new ClientError("Missing runner identity", 401);
-  const jwks = createRemoteJWKSet(new URL("https://token.actions.githubusercontent.com/.well-known/jwks"));
-  const { payload } = await jwtVerify(token, jwks, {
+  const { payload } = await jwtVerify(token, RUNNER_JWKS, {
     issuer: "https://token.actions.githubusercontent.com", audience: "signhub-worker"
   });
   const repo = String(env.GITHUB_REPOSITORY || "").toLowerCase();
@@ -340,11 +345,39 @@ export async function finishJob(request, env, identity) {
   if (typeof jobId !== "string" || !["done", "failed"].includes(state)) throw new ClientError("Invalid completion");
   const runner = runnerIdentity(identity);
   const row = await env.DB.prepare("SELECT state, runner_claim FROM jobs WHERE id=?").bind(jobId).first();
-  if (!row || row.state !== "running" || row.runner_claim !== runner) throw new ClientError("Job unavailable", 404);
+  if (!row) throw new ClientError("Job unavailable", 404);
 
   let finalState = state;
   let finalError = state === "failed" ? String(error || "Signing failed").slice(0, 500) : null;
   let info = state === "done" ? sanitizeAppInfo(appInfo) : null;
+
+  // A runner can fail before it claims the job (for example when the claim
+  // request itself is interrupted). The opaque job ID was delivered only to
+  // that workflow run, so letting it fail a queued job is safe and stops the
+  // browser from waiting forever for a runner that has already failed.
+  if (state === "failed" && row.state === "queued") {
+    const updated = await env.DB.prepare(
+      "UPDATE jobs SET state='failed', progress=0, error=?, app_info_json=NULL, runner_claim=NULL WHERE id=? AND state='queued'"
+    ).bind(finalError, jobId).run();
+    if (!updated.meta?.changes) throw new ClientError("Job unavailable", 404);
+    return json({ ok: true }, 200, env);
+  }
+
+  // A rerun of the same workflow run has a different attempt number. Allow a
+  // failed attempt to release a job claimed by an earlier attempt that never
+  // finished, while still requiring the same repository and run identity.
+  const sameRun = row.state === "running" && row.runner_claim &&
+    row.runner_claim.split(":").slice(0, 2).join(":") === runner.split(":").slice(0, 2).join(":");
+  if (state === "failed" && sameRun && row.runner_claim !== runner) {
+    const updated = await env.DB.prepare(
+      "UPDATE jobs SET state='failed', progress=0, error=?, app_info_json=NULL, runner_claim=NULL WHERE id=? AND state='running' AND runner_claim=?"
+    ).bind(finalError, jobId, row.runner_claim).run();
+    if (!updated.meta?.changes) throw new ClientError("Job unavailable", 404);
+    return json({ ok: true }, 200, env);
+  }
+
+  if (row.state !== "running" || row.runner_claim !== runner) throw new ClientError("Job unavailable", 404);
+
   if (state === "done") {
     try {
       const head = await s3(env).send(new HeadObjectCommand({ Bucket: env.STORAGE_BUCKET, Key: `jobs/${jobId}/signed.ipa` }));

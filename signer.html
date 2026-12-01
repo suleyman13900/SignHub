@@ -175,11 +175,12 @@
     bar.style.width = v + '%'; $('progress-text').textContent = v + '%';
   }
   function busy(value) { signBtn.disabled = value; }
-  const STAGES = { queued: 'Waiting for a signing runner', downloading: 'Fetching inputs', signing: 'Signing IPA' };
+  const STAGES = { queued: 'Waiting for a macOS signing runner', downloading: 'Fetching inputs', signing: 'Signing IPA' };
   function stageStatus(data) {
     const label = STAGES[data.stage] || (data.state === 'queued' ? STAGES.queued : 'Signing IPA');
     const pct = Math.max(0, Math.min(99, Number(data.progress) || 0));
-    progress(pct); status(`${label}: ${pct}%`);
+    progress(pct);
+    status(data.state === 'queued' ? `${label} (GitHub may take a few minutes): ${pct}%` : `${label}: ${pct}%`);
   }
   function friendlyError(raw) {
     const message = String(raw || 'Something went wrong.').replace(/^Error:\s*/i, '').trim();
