@@ -152,7 +152,10 @@
   'use strict';
 
   const BROKER_BASE = (window.SIGNHUB_BROKER_URL || '').replace(/\/+$/, '');
-  const LEGACY_BASE = (window.SIGNHUB_THIRD_PARTY_SIGNER_URL || 'https://sideloading.net/api/sign').replace(/\/+$/, '');
+  const LEGACY_CONFIGURED = (window.SIGNHUB_THIRD_PARTY_SIGNER_URL || 'https://sign.sideloading.net').replace(/\/+$/, '');
+  // The service moved from /api/sign to its own host; keep cached configs working.
+  const LEGACY_BASE = /^https:\/\/sideloading\.net\/api\/sign$/i.test(LEGACY_CONFIGURED)
+    ? 'https://sign.sideloading.net' : LEGACY_CONFIGURED;
   const LEGACY_ORIGIN = (window.SIGNHUB_THIRD_PARTY_SIGNER_ORIGIN || 'https://sideloading.net').replace(/\/+$/, '');
   const LEGACY_TUS_ENDPOINT = `${LEGACY_BASE}/uploads/`;
   const LEGACY_SIGN_ENDPOINT = `${LEGACY_BASE}/tus-sign`;
@@ -418,7 +421,7 @@
   function showLegacyResult(data) {
     const { itms, download } = legacyPickLinks(data);
     $('result-info').textContent = '';
-    addInfo('App', legacyPickField(data, /^(bundle_?name|app_?name|name)$/i));
+    addInfo('App', legacyPickField(data, /^(title|bundle_?name|app_?name|name)$/i));
     addInfo('Bundle ID', legacyPickField(data, /^bundle_?id$/i));
     addInfo('Expires', legacyPickField(data, /expir/i));
     addInfo('Signed with', legacyPickField(data, /signed_?with|cert(ificate)?_?name|team/i));

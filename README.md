@@ -43,7 +43,7 @@ With the private broker, files go into a private Tigris bucket (free tier, no ca
 
 The private broker is a Cloudflare Worker + D1 + Tigris setup and a GitHub Actions macOS signing workflow. Cloudflare Workers/D1, Tigris Standard and GitHub Actions for a public repository all have card-free free tiers suitable for personal use; you do not need to host a server or provide payment details. The third-party signer works without this backend.
 
-Setup instructions, required secrets, GitHub App permissions, privacy behaviour and limitations are in [backend/worker/README.md](backend/worker/README.md). After deploying, set `window.SIGNHUB_BROKER_URL` in [broker-config.js](broker-config.js) to your Worker URL. The third-party endpoint is configured there too; leave it as `https://sideloading.net/api/sign` unless you self-host a compatible service.
+Setup instructions, required secrets, GitHub App permissions, privacy behaviour and limitations are in [backend/worker/README.md](backend/worker/README.md). After deploying, set `window.SIGNHUB_BROKER_URL` in [broker-config.js](broker-config.js) to your Worker URL. The third-party endpoint is configured there too; leave it as `https://sign.sideloading.net` unless you self-host a compatible service.
 
 ## Security
 
