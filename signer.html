@@ -31,7 +31,7 @@
 
   <header class="hero compact">
     <h1>Signer</h1>
-    <p>Sign an IPA with your own certificate — no third-party signing service.</p>
+    <p>Sign an IPA with your own certificate — choose your private GitHub runner or the NexSideloading service.</p>
   </header>
 
   <section class="panel signer-panel">
@@ -53,7 +53,7 @@
 
     <section class="step">
       <h2 class="step-title"><span class="step-num">2</span> Certificate</h2>
-      <div class="warning"><strong>Note:</strong> Your P12 and password go to a temporary private job on your own broker, then are deleted after 24 hours.</div>
+      <div class="warning"><strong>Note:</strong> Your P12 and password are sent to the signing service you choose: your private broker (deleted after 24 hours) or NexSideloading. Only use credentials you are authorized to use.</div>
 
       <div class="cert-item">
         <div class="cert-head"><label for="p12-file">P12 certificate</label><button id="p12-swap" type="button" class="link-btn">Use a URL instead</button></div>
@@ -81,6 +81,17 @@
           <div class="field"><label for="bundle-id">Bundle ID</label><input id="bundle-id" type="text" placeholder="com.example.app"></div>
           <div class="field"><label for="bundle-name">Name</label><input id="bundle-name" type="text" placeholder="Example App"></div>
           <div class="field"><label for="bundle-version">Version</label><input id="bundle-version" type="text" placeholder="1.0.0"></div>
+          <div class="field">
+            <label for="sideload-app">Built-in app <span class="hint-inline">(NexSideloading only)</span></label>
+            <select id="sideload-app">
+              <option value="">Do not use a built-in app</option>
+              <option value="nexstore">NexStore</option>
+              <option value="feather">Feather</option>
+              <option value="ksign">KSign</option>
+              <option value="esign">ESign</option>
+              <option value="cocosign">CocoSign</option>
+            </select>
+          </div>
         </div>
         <div class="field tweak-field">
           <label for="tweak-files">Tweaks</label>
@@ -92,7 +103,7 @@
     </details>
   </section>
 
-  <p class="foot">Signing runs on your own free Cloudflare broker and a temporary GitHub Actions runner. Keep install and download links private.</p>
+  <p class="foot">Signing runs on your own free Cloudflare broker with a temporary GitHub Actions runner, or on the NexSideloading service. Keep install and download links private.</p>
 </main>
 
 <div class="action-bar">
@@ -116,6 +127,24 @@
   <div id="con-log"></div>
 </section>
 
+<div id="signer-choice-backdrop" class="console-backdrop hidden"></div>
+<section id="signer-choice" class="signer-choice hidden" role="dialog" aria-modal="true" aria-labelledby="signer-choice-title">
+  <div class="choice-head">
+    <strong id="signer-choice-title">Choose a signing service</strong>
+    <button id="choice-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+  </div>
+  <p class="hint">Both options use the certificate and profile you provided. Choose where the signing runs.</p>
+  <button id="choice-broker" class="choice-option" type="button">
+    <span class="choice-name">GitHub Actions (private broker)</span>
+    <span class="choice-desc">Your own Cloudflare Worker and a temporary macOS runner. Nothing is sent to a third-party signer. A runner may take a few minutes to start.</span>
+  </button>
+  <button id="choice-legacy" class="choice-option" type="button">
+    <span class="choice-name">NexSideloading (third-party)</span>
+    <span class="choice-desc">The previous sideloading.net service. No setup needed, but your certificate and password are sent to that service.</span>
+  </button>
+  <button id="choice-cancel" class="secondary" type="button">Cancel</button>
+</section>
+
 <div class="tabbar"><nav aria-label="Main"><a href="index.html"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a><a href="signer.html" aria-current="page"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>Signer</a><a href="certificates.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="6"/><path d="M8.5 14L7 22l5-3 5 3-1.5-8"/></svg>Certificates</a><a href="dns.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>DNS</a></nav></div>
 
 <script>
@@ -123,14 +152,23 @@
   'use strict';
 
   const BROKER_BASE = (window.SIGNHUB_BROKER_URL || '').replace(/\/+$/, '');
+  const LEGACY_BASE = (window.SIGNHUB_THIRD_PARTY_SIGNER_URL || 'https://sideloading.net/api/sign').replace(/\/+$/, '');
+  const LEGACY_ORIGIN = (window.SIGNHUB_THIRD_PARTY_SIGNER_ORIGIN || 'https://sideloading.net').replace(/\/+$/, '');
+  const LEGACY_TUS_ENDPOINT = `${LEGACY_BASE}/uploads/`;
+  const LEGACY_SIGN_ENDPOINT = `${LEGACY_BASE}/tus-sign`;
   const MAX_IPA = 5 * 1024 * 1024 * 1024;
   const JOB_KEY = 'signhub.brokerJob';
+  const LEGACY_JOB_KEY = 'signhub.legacyJob';
+  const LEGACY_JOB_MAX_AGE = 60 * 60 * 1000;
   const POLL_MS = 3000;
   const MAX_WAIT = 45 * 60 * 1000;
 
   const $ = id => document.getElementById(id);
   const signBtn = $('sign-btn'), statusEl = $('status'), bar = $('progress-bar');
   let runId = 0, activeXhr = null, uploading = false, pwFromFile = '';
+  let activeTus = null, activeSource = null;
+  let legacyBands = null, legacyMax = 0, legacyLastBase = '', legacyLastPct = -100;
+  let tusLoader = null;
 
   /* ---------- Console (only opens when asked) ---------- */
   const conEl = $('console'), conLog = $('con-log'), backdrop = $('console-backdrop');
@@ -166,6 +204,25 @@
   window.addEventListener('error', event => log(`Script error: ${event.message}`, 'err'));
   window.addEventListener('unhandledrejection', event => log(`Unhandled problem: ${event.reason}`, 'err'));
 
+  /* ---------- Signing service picker ---------- */
+  const choiceEl = $('signer-choice'), choiceBackdrop = $('signer-choice-backdrop');
+  let choiceOpen = false;
+  function openChoice() {
+    if (signBtn.disabled) return;
+    choiceOpen = true;
+    choiceEl.classList.remove('hidden'); choiceBackdrop.classList.remove('hidden');
+    $('choice-broker').focus();
+  }
+  function closeChoice() {
+    choiceOpen = false;
+    choiceEl.classList.add('hidden'); choiceBackdrop.classList.add('hidden');
+  }
+  $('choice-broker').addEventListener('click', () => { closeChoice(); submitBroker(); });
+  $('choice-legacy').addEventListener('click', () => { closeChoice(); submitLegacy(); });
+  $('choice-cancel').addEventListener('click', closeChoice);
+  $('choice-close').addEventListener('click', closeChoice);
+  choiceBackdrop.addEventListener('click', closeChoice);
+
   /* ---------- Status / progress ---------- */
   function status(message, type = '') {
     statusEl.textContent = message; statusEl.className = type; log(message, type);
@@ -174,7 +231,10 @@
     const v = Math.max(0, Math.min(100, Math.round(value)));
     bar.style.width = v + '%'; $('progress-text').textContent = v + '%';
   }
-  function busy(value) { signBtn.disabled = value; }
+  function busy(value) {
+    signBtn.disabled = value;
+    signBtn.textContent = value ? 'Working…' : 'Sign IPA';
+  }
   const STAGES = { queued: 'Waiting for a macOS signing runner', downloading: 'Fetching inputs', signing: 'Signing IPA' };
   function stageStatus(data) {
     const label = STAGES[data.stage] || (data.state === 'queued' ? STAGES.queued : 'Signing IPA');
@@ -191,10 +251,326 @@
     if (lower.includes('provisioning profile could not be used') || lower.includes('mobileprovision'))
       return 'The provisioning profile could not be used. Check that it matches the certificate and app.';
     if (lower.includes('rate limit')) return 'Three jobs per hour are allowed. Try again later.';
-    if (lower.includes('failed to fetch')) return 'Could not reach the broker. Check the Worker URL and network access.';
+    if (lower.includes('zsign failed')) return 'Signing failed. Check the certificate, profile, and app settings.';
+    if (lower.includes('failed to fetch')) return 'Could not reach the signing service. Check your network access and CORS settings.';
     return message;
   }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  /* ---------- NexSideloading (third-party) helpers ---------- */
+  function legacyStatus(message, type = '') {
+    statusEl.textContent = message; statusEl.className = type;
+    const summary = message.split(' · ')[0];
+    const base = summary.replace(/\d+%/, '');
+    const match = summary.match(/(\d+)%/);
+    const pct = match ? Number(match[1]) : null;
+    if (pct === null || base !== legacyLastBase || pct - legacyLastPct >= 10 || pct >= 100) {
+      log(message, type || 'info'); legacyLastPct = pct === null ? -100 : pct;
+    }
+    legacyLastBase = base;
+  }
+  function legacyProgressSet(value) {
+    legacyMax = Math.max(legacyMax, Math.max(0, Math.min(100, value)));
+    progress(legacyMax);
+  }
+  function legacyBand(stage, pct) {
+    if (!legacyBands) return;
+    const [from, to] = legacyBands[stage];
+    legacyProgressSet(from + (to - from) * Math.max(0, Math.min(100, pct)) / 100);
+  }
+  function onLegacyStage(data) {
+    if (data.stage === 'downloading') {
+      const pct = Number(data.download_progress || 0);
+      legacyBand('dl', pct); legacyStatus(`NexSideloading is fetching your IPA: ${Math.round(pct)}%`);
+    } else {
+      const pct = Number(data.signing_progress || 0);
+      legacyBand('sign', pct); legacyStatus(`NexSideloading is signing: ${Math.round(pct)}%`);
+    }
+  }
+  function cleanupLegacy() {
+    if (activeSource) { try { activeSource.close(); } catch (_) {} activeSource = null; }
+    if (activeTus) { try { if (typeof activeTus.abort === 'function') activeTus.abort(); } catch (_) {} activeTus = null; }
+    uploading = false;
+  }
+  function loadTus() {
+    if (window.tus && window.tus.Upload) return Promise.resolve();
+    if (tusLoader) return tusLoader;
+    tusLoader = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://unpkg.com/tus-js-client/dist/tus.js';
+      script.async = true;
+      script.onload = () => (window.tus && window.tus.Upload)
+        ? resolve()
+        : reject(new Error('The upload library did not load. Refresh and try again.'));
+      script.onerror = () => reject(new Error('Could not load the upload library. Check your connection and try again.'));
+      document.head.append(script);
+    }).catch(error => { tusLoader = null; throw error; });
+    return tusLoader;
+  }
+  function legacyTusUpload(blob, filename, currentRun) {
+    return new Promise((resolve, reject) => {
+      if (!window.tus || !window.tus.Upload) return reject(new Error('The upload library did not load. Refresh and try again.'));
+      log(`Uploading ${filename} (${(blob.size / 1048576).toFixed(1)} MB) via tus…`);
+      const started = Date.now();
+      const task = new tus.Upload(blob, {
+        endpoint: LEGACY_TUS_ENDPOINT, chunkSize: 10 * 1024 * 1024, parallelUploads: 4,
+        retryDelays: [0, 1000, 3000, 5000], removeFingerprintOnSuccess: true,
+        metadata: { filename, filetype: blob.type || 'application/octet-stream' },
+        onError(error) { activeTus = null; uploading = false; reject(error); },
+        onProgress(uploaded, total) {
+          if (currentRun !== runId) return;
+          const pct = total ? uploaded / total * 100 : 0;
+          const mb = uploaded / 1048576, secs = Math.max(1, (Date.now() - started) / 1000);
+          legacyBand('up', pct);
+          legacyStatus(`Uploading IPA: ${Math.round(pct)}% · ${mb.toFixed(1)} / ${(total / 1048576).toFixed(1)} MB · ${(mb / secs).toFixed(1)} MB/s`);
+        },
+        onSuccess() {
+          if (currentRun !== runId) return reject(new Error('Upload cancelled.'));
+          activeTus = null; uploading = false; legacyBand('up', 100);
+          log('Upload finished.', 'ok'); resolve(task.url);
+        }
+      });
+      activeTus = task; uploading = true;
+      task.findPreviousUploads().then(previous => {
+        if (previous.length) { log('Resuming a previous upload of this file…', 'ok'); task.resumeFromPreviousUpload(previous[0]); }
+        task.start();
+      }).catch(() => task.start());
+    });
+  }
+  function legacyBuildForm(uploadUrl, ipaSize, ipaUrl) {
+    const form = new FormData();
+    const builtIn = $('sideload-app').value;
+    if (builtIn) form.append('sideload_app', builtIn);
+    else if (ipaUrl) form.append('ipa_url', ipaUrl);
+    else {
+      form.append('upload_url', uploadUrl);
+      if (ipaSize) form.append('ipa_size', String(ipaSize));
+    }
+
+    const p12UsingFile = !$('p12-file').classList.contains('hidden');
+    const p12 = p12UsingFile ? $('p12-file').files[0] : null;
+    const p12Raw = p12UsingFile ? '' : $('p12-url').value.trim();
+    const p12Url = p12Raw ? httpsUrl(p12Raw, 'P12 URL') : '';
+    const profileUsingFile = !$('prov-file').classList.contains('hidden');
+    const profile = profileUsingFile ? $('prov-file').files[0] : null;
+    const profileRaw = profileUsingFile ? '' : $('prov-url').value.trim();
+    const profileUrl = profileRaw ? httpsUrl(profileRaw, 'Profile URL') : '';
+    const password = getPassword();
+
+    if (!p12 && !p12Url) throw new Error('Choose a P12 certificate.');
+    if (!profile && !profileUrl) throw new Error('Choose a provisioning profile.');
+    if (p12) form.append('p12', p12, p12.name); else form.append('p12_url', p12Url);
+    if (profile) form.append('mobileprovision', profile, profile.name); else form.append('mobileprovision_url', profileUrl);
+    form.append('p12_password', password);
+
+    form.append('bundle_id', $('bundle-id').value.trim());
+    form.append('bundle_name', $('bundle-name').value.trim());
+    form.append('bundle_version', $('bundle-version').value.trim());
+    const tweaks = Array.from($('tweak-files').files || []).slice(0, 8);
+    tweaks.forEach((file, index) => form.append(`tweak_${index}`, file, file.name));
+    form.append('tweaks_count', String(tweaks.length));
+    log(`Certificate: ${p12 ? 'file ' + p12.name : 'URL'}, profile: ${profile ? 'file ' + profile.name : 'URL'}, password: [hidden]`);
+    return form;
+  }
+  function saveLegacyJob(job) { try { localStorage.setItem(LEGACY_JOB_KEY, JSON.stringify(job)); } catch (_) {} }
+  function clearLegacyJob() { try { localStorage.removeItem(LEGACY_JOB_KEY); } catch (_) {} }
+  function loadLegacyJob() {
+    try {
+      const job = JSON.parse(localStorage.getItem(LEGACY_JOB_KEY) || 'null');
+      if (job && (job.statusUrl || job.streamUrl) && Date.now() - job.startedAt < LEGACY_JOB_MAX_AGE) return job;
+    } catch (_) {}
+    clearLegacyJob(); return null;
+  }
+  function legacyAbsUrl(value) {
+    try { return new URL(value, LEGACY_ORIGIN).href; } catch (_) { return null; }
+  }
+  function legacyCollectStrings(value, key, out) {
+    if (typeof value === 'string') out.push({ key: key || '', value });
+    else if (Array.isArray(value)) value.forEach(item => legacyCollectStrings(item, key, out));
+    else if (value && typeof value === 'object') Object.keys(value).forEach(name => legacyCollectStrings(value[name], name, out));
+    return out;
+  }
+  function legacyPickLinks(data) {
+    const items = legacyCollectStrings(data, '', []);
+    let itms = null, manifest = null, download = null;
+    for (const { value } of items) {
+      const v = value.trim();
+      if (!itms && /^itms-services:\/\//i.test(v)) itms = v;
+    }
+    if (!itms) {
+      for (const { key, value } of items) {
+        const v = value.trim();
+        if (!manifest && /^(https?:\/\/|\/)/i.test(v) && (/\.plist(\?|#|$)/i.test(v) || /manifest|plist/i.test(key))) manifest = legacyAbsUrl(v);
+      }
+    }
+    for (const { key, value } of items) {
+      const v = value.trim();
+      if (!download && /^(https?:\/\/|\/)/i.test(v) && !/\.plist(\?|#|$)/i.test(v) && !/manifest|plist|stream|status/i.test(key) &&
+          (/\.ipa(\?|#|$)/i.test(v) || /download|ipa|signed/i.test(key))) download = legacyAbsUrl(v);
+    }
+    if (!itms && manifest) itms = `itms-services://?action=download-manifest&url=${encodeURIComponent(manifest)}`;
+    return { itms, download };
+  }
+  function legacyPickField(data, regex) {
+    const hit = legacyCollectStrings(data, '', []).find(item => regex.test(item.key) && item.value.trim());
+    return hit ? hit.value.trim() : '';
+  }
+  function showLegacyResult(data) {
+    const { itms, download } = legacyPickLinks(data);
+    $('result-info').textContent = '';
+    addInfo('App', legacyPickField(data, /^(bundle_?name|app_?name|name)$/i));
+    addInfo('Bundle ID', legacyPickField(data, /^bundle_?id$/i));
+    addInfo('Expires', legacyPickField(data, /expir/i));
+    addInfo('Signed with', legacyPickField(data, /signed_?with|cert(ificate)?_?name|team/i));
+
+    $('install-btn').classList.toggle('hidden', !itms);
+    if (itms) $('install-btn').href = itms;
+    $('download-btn').classList.toggle('hidden', !download);
+    if (download) $('download-btn').href = download;
+    log(`Install link: ${itms || 'none'}`, itms ? 'ok' : 'warn');
+    log(`Download link: ${download || 'none'}`, download ? 'ok' : 'warn');
+
+    if (!itms) {
+      $('install-hint').textContent = 'Signing finished, but the service did not return an install link I could recognise. The raw response is shown below.';
+      $('debug').textContent = JSON.stringify(data, null, 2);
+      $('debug').classList.remove('hidden');
+    } else {
+      $('install-hint').textContent = 'Open this page in Safari on your iPhone or iPad and tap Install app.';
+      $('debug').classList.add('hidden');
+    }
+    $('result').classList.remove('hidden');
+    $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  async function legacyFinish(jobId, statusUrl, hint) {
+    let data = Object.assign({}, hint || {});
+    const url = statusUrl || (jobId ? `${LEGACY_BASE}/status/${encodeURIComponent(jobId)}` : null);
+    if (url) {
+      try {
+        log(`Fetching final status: ${url}`);
+        const response = await fetch(url, { cache: 'no-cache' });
+        if (response.ok) data = Object.assign(data, await response.json());
+        else log(`Final status returned HTTP ${response.status}`, 'warn');
+      } catch (error) { log(`Final status fetch failed: ${error.message}`, 'warn'); }
+    }
+    if (!data.job_id && jobId) data.job_id = jobId;
+    clearLegacyJob(); legacyProgressSet(100); legacyStatus('Done. IPA successfully signed.', 'ok');
+    showLegacyResult(data);
+  }
+  async function legacyPostSign(form, currentRun) {
+    log(`POST ${LEGACY_SIGN_ENDPOINT}`);
+    const response = await fetch(LEGACY_SIGN_ENDPOINT, { method: 'POST', body: form });
+    const text = await response.text();
+    log(`Response: HTTP ${response.status}`, response.ok ? 'ok' : 'err');
+    if (!response.ok) {
+      let detail = text;
+      try { const parsed = JSON.parse(text); detail = parsed.error || parsed.message || text; } catch (_) {}
+      log(String(detail || text).slice(0, 500), 'err');
+      throw new Error(friendlyError(detail || response.statusText));
+    }
+    let payload;
+    try { payload = JSON.parse(text); } catch (_) { log(text.slice(0, 500), 'err'); throw new Error('The signing service returned an unreadable response.'); }
+    log(`Job started${payload.job_id ? ': ' + payload.job_id : ''}`, 'ok');
+    if (payload.stream_url || payload.status_url) {
+      saveLegacyJob({ jobId: payload.job_id, streamUrl: payload.stream_url, statusUrl: payload.status_url,
+                      startedAt: Date.now(), bands: legacyBands });
+    }
+    legacyStatus('Waiting for NexSideloading…');
+    if (payload.stream_url) {
+      await legacyWatchProgress(payload.stream_url, payload.status_url, payload.job_id, currentRun);
+    } else if (currentRun === runId) {
+      await legacyFinish(payload.job_id, payload.status_url, payload);
+    }
+  }
+  async function legacyWatchProgress(streamUrl, statusUrl, jobId, currentRun) {
+    if (!window.EventSource) return legacyPoll(statusUrl, streamUrl, jobId, currentRun);
+    log('Listening to the NexSideloading progress stream…');
+    await new Promise((resolve, reject) => {
+      const source = new EventSource(streamUrl); activeSource = source;
+      const close = () => { source.close(); if (activeSource === source) activeSource = null; };
+      source.addEventListener('progress', event => {
+        if (currentRun !== runId) return;
+        try { onLegacyStage(JSON.parse(event.data || '{}')); } catch (_) {}
+      });
+      source.addEventListener('done', event => {
+        if (currentRun !== runId) { close(); return resolve(); }
+        let data = {}; try { data = JSON.parse(event.data || '{}'); } catch (_) {}
+        close();
+        legacyFinish(data.job_id || jobId, statusUrl, data).then(resolve, reject);
+      });
+      source.addEventListener('failed', event => {
+        if (currentRun !== runId) { close(); return resolve(); }
+        let data = {}; try { data = JSON.parse(event.data || '{}'); } catch (_) {}
+        close();
+        log(`Signer reported failure: ${data.error || data.message || 'unknown'}`, 'err');
+        const error = new Error(friendlyError(data.error || data.message || 'Signing failed.'));
+        error.final = true;
+        reject(error);
+      });
+      source.onerror = () => { close(); reject(new Error('The live progress stream disconnected.')); };
+    }).catch(async error => {
+      if (error && error.final) throw error;
+      if (currentRun !== runId) return;
+      log(`${error.message} Falling back to polling.`, 'warn');
+      return legacyPoll(statusUrl, streamUrl, jobId, currentRun);
+    });
+  }
+  async function legacyPoll(statusUrl, streamUrl, jobId, currentRun) {
+    const url = statusUrl || (streamUrl || '').replace('/status/stream/', '/status/');
+    if (!url) throw new Error('No status endpoint was returned by the signer.');
+    log(`Polling ${url}`);
+    while (currentRun === runId) {
+      const response = await fetch(url, { cache: 'no-cache' });
+      if (!response.ok) throw new Error(`Status request failed (${response.status}).`);
+      const data = await response.json();
+      if (currentRun !== runId) return;
+      if (data.stage === 'error') throw new Error(friendlyError(data.error || 'Signing failed.'));
+      if (data.stage === 'done' || Number(data.signing_progress) >= 100) {
+        await legacyFinish(data.job_id || jobId, url, data); return;
+      }
+      onLegacyStage(data);
+      await wait(1200);
+    }
+  }
+  async function submitLegacy() {
+    const currentRun = ++runId;
+    cleanupLegacy();
+    if (activeXhr) { try { activeXhr.abort(); } catch (_) {} }
+    clearLegacyJob(); hideResult(); busy(true); progress(0);
+    legacyMax = 0; legacyLastBase = ''; legacyLastPct = -100;
+    log('─── Sign started (NexSideloading) ───');
+    legacyStatus('Preparing…');
+    try {
+      const builtIn = $('sideload-app').value;
+      const usingFile = !$('source-file').classList.contains('hidden');
+      const ipaFile = usingFile ? $('ipa-file').files[0] : null;
+      const ipaRaw = usingFile ? '' : $('ipa-url').value.trim();
+      const ipaUrl = ipaRaw ? httpsUrl(ipaRaw, 'IPA URL') : '';
+      if (builtIn && (ipaFile || ipaUrl)) throw new Error('Choose either a built-in app or an IPA file/URL, not both.');
+      if (!builtIn && !ipaFile && !ipaUrl) throw new Error('Choose an IPA file, enter an IPA URL, or select a built-in app.');
+      if (ipaFile && ipaFile.size > MAX_IPA) throw new Error('IPA file exceeds the 5 GB limit.');
+      legacyBands = (!builtIn && ipaFile) ? { up: [0, 60], dl: [60, 75], sign: [75, 99] } : { up: [0, 0], dl: [5, 60], sign: [60, 99] };
+
+      if (builtIn || ipaUrl) {
+        legacyStatus(builtIn ? `Preparing built-in app (${builtIn})…` : 'Sending IPA URL to NexSideloading…');
+        legacyProgressSet(5);
+        await legacyPostSign(legacyBuildForm(null, null, ipaUrl), currentRun);
+      } else {
+        await loadTus();
+        if (currentRun !== runId) return;
+        const uploadUrl = await legacyTusUpload(ipaFile, ipaFile.name, currentRun);
+        if (currentRun !== runId) return;
+        legacyStatus('Starting signing…');
+        await legacyPostSign(legacyBuildForm(uploadUrl, ipaFile.size, null), currentRun);
+      }
+    } catch (error) {
+      if (currentRun === runId) {
+        clearLegacyJob(); progress(0);
+        legacyStatus('Error: ' + friendlyError(error.message || error), 'err');
+      }
+    } finally {
+      if (currentRun === runId) { busy(false); cleanupLegacy(); }
+    }
+  }
 
   /* ---------- One input at a time ---------- */
   function swap(link, first, second, firstLabel, secondLabel) {
@@ -391,8 +767,8 @@
     $('result').classList.add('hidden'); $('result-info').textContent = ''; $('debug').textContent = '';
   }
 
-  /* ---------- Run ---------- */
-  async function submit() {
+  /* ---------- Run: GitHub Actions broker ---------- */
+  async function submitBroker() {
     const currentRun = ++runId;
     if (activeXhr) { try { activeXhr.abort(); } catch (_) {} }
     clearJob(); hideResult(); busy(true); progress(0);
@@ -400,6 +776,7 @@
     status('Preparing…');
     try {
       assertConfigured();
+      if ($('sideload-app').value) throw new Error('Built-in apps are only available with NexSideloading. Choose "Do not use a built-in app" to use the private broker.');
       const files = buildFiles();
       const password = getPassword();
       status('Creating a private job…');
@@ -447,17 +824,19 @@
   function resetAll() {
     ++runId;
     if (activeXhr) { try { activeXhr.abort(); } catch (_) {} }
-    clearJob(); hideResult();
-    ['ipa-file', 'ipa-url', 'p12-password', 'bundle-id', 'bundle-name', 'bundle-version', 'tweak-files', 'pw-file'].forEach(id => $(id).value = '');
+    cleanupLegacy(); closeChoice();
+    clearJob(); clearLegacyJob(); hideResult();
+    ['ipa-file', 'ipa-url', 'p12-password', 'bundle-id', 'bundle-name', 'bundle-version', 'tweak-files', 'pw-file', 'sideload-app'].forEach(id => $(id).value = '');
     ['p12-file', 'prov-file'].forEach(id => $(id).value = '');
     ['p12-url', 'prov-url'].forEach(id => $(id).value = '');
     resetP12(); resetProv(); resetPw(); selectIpaSource('file');
     pwFromFile = ''; $('tweak-list').textContent = 'No tweaks selected.';
+    legacyBands = null; legacyMax = 0; legacyLastBase = ''; legacyLastPct = -100;
     document.querySelectorAll('details.fold').forEach(details => { details.open = false; });
     setErrorDot(false); progress(0); status('Ready.'); busy(false);
   }
 
-  signBtn.addEventListener('click', submit);
+  signBtn.addEventListener('click', openChoice);
   $('reset-btn').addEventListener('click', resetAll);
   $('install-btn').addEventListener('click', () => log(`Opening install link: ${$('install-btn').href}`));
   $('download-btn').addEventListener('click', () => log('Downloading signed IPA…'));
@@ -475,7 +854,22 @@
     }).catch(error => {
       if (currentRun === runId) { clearJob(); progress(0); status('Error: ' + friendlyError(error.message || error), 'err'); }
     }).finally(() => { if (currentRun === runId) busy(false); });
+  } else {
+    const savedLegacyJob = loadLegacyJob();
+    if (savedLegacyJob) {
+      const currentRun = ++runId; busy(true);
+      legacyBands = savedLegacyJob.bands || { up: [0, 60], dl: [60, 75], sign: [75, 99] };
+      legacyMax = 0; legacyLastBase = ''; legacyLastPct = -100;
+      legacyStatus('Reconnecting to your NexSideloading job…');
+      log(`─── Resuming NexSideloading job${savedLegacyJob.jobId ? ' ' + savedLegacyJob.jobId : ''} ───`);
+      legacyPoll(savedLegacyJob.statusUrl, savedLegacyJob.streamUrl, savedLegacyJob.jobId, currentRun).then(data => {
+        if (data && currentRun === runId) { clearLegacyJob(); legacyProgressSet(100); legacyStatus('Done. IPA successfully signed.', 'ok'); }
+      }).catch(error => {
+        if (currentRun === runId) { clearLegacyJob(); progress(0); legacyStatus('Error: ' + friendlyError(error.message || error), 'err'); }
+      }).finally(() => { if (currentRun === runId) busy(false); });
+    }
   }
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && choiceOpen) closeChoice(); });
   log('Ready. Console logs appear here.');
 })();
 </script>

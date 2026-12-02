@@ -29,14 +29,14 @@
       <li>Add your <code>.p12</code> certificate and its password.</li>
       <li>Add the matching <code>.mobileprovision</code> profile.</li>
       <li>Optionally change the app's bundle ID, name or version, or add tweaks.</li>
-      <li>Press <b>Sign IPA</b>, then open the install link in Safari on your device.</li>
+      <li>Press <b>Sign IPA</b>, choose a signing service, then open the install link in Safari on your device.</li>
     </ol>
 
     <h3>What you need</h3>
     <p>An <code>.ipa</code> file, a valid signing certificate with its password, and a matching provisioning profile. Don't have those? The <a href="certificates.html">Certificates</a> page has ready-made options, and the <a href="dns.html">DNS</a> page has DNS profiles.</p>
 
     <h3>Signing backend</h3>
-    <p>This site is only the interface. Signing runs on your own private broker (a free Cloudflare Worker and a temporary GitHub Actions runner), not a third-party signing API. Only use certificates you are authorized to use, and never share your credentials publicly.</p>
+    <p>This site is only the interface. When you press <b>Sign IPA</b>, choose your own private broker (a free Cloudflare Worker and a temporary GitHub Actions runner) or the NexSideloading third-party service. Only use certificates you are authorized to use, and never share your credentials publicly.</p>
 
     <h3>Open source</h3>
     <p>SignHub is open source. You can read the code, report issues or contribute on <a href="https://github.com/suleyman13900/SignHub" target="_blank" rel="noopener">GitHub</a>.</p>

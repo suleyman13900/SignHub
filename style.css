@@ -92,6 +92,18 @@ details.fold.section-fold>summary{color:var(--text);font-weight:700;font-size:16
 .con-head button{padding:6px 11px;font-size:13px;min-height:0;background:#2a3446}
 .con-head .icon-btn{padding:4px 10px;font-size:16px;line-height:1.2}
 #con-log{flex:1;overflow:auto;padding:10px 12px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* signer service picker */
+.signer-choice{position:fixed;z-index:71;left:50%;top:50%;transform:translate(-50%,-50%);width:min(480px,calc(100vw - 32px));max-height:min(82vh,620px);overflow:auto;background:#0a0d13;border:1px solid var(--line);border-radius:16px;box-shadow:0 28px 80px #000c;padding:14px;display:flex;flex-direction:column;gap:10px}
+.choice-head{display:flex;align-items:center;gap:8px}
+.choice-head strong{flex:1;font-size:15px}
+.choice-head .icon-btn{padding:4px 10px;font-size:16px;line-height:1.2;min-height:0;background:#2a3446}
+.choice-option{display:block;width:100%;text-align:left;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:0}
+.choice-option:hover,.choice-option:focus-visible{border-color:var(--accent);background:#1b2536}
+.choice-name{display:block;font-weight:700;font-size:14px;margin-bottom:3px}
+.choice-desc{display:block;font-weight:400;font-size:12px;line-height:1.45;color:var(--muted)}
+.signer-choice .secondary{width:100%;margin-top:2px}
+.hint-inline{font-weight:400;color:var(--muted);font-size:12px}
 #con-log div{padding:1px 0}
 .l-time{color:#5f6b80;margin-right:8px}.l-info{color:#cfd6e4}.l-ok{color:#7ee2a0}.l-warn{color:#ffd37a}.l-err{color:var(--danger)}
 
@@ -109,7 +121,7 @@ details.fold.section-fold>summary{color:var(--text);font-weight:700;font-size:16
 .about b{color:var(--text)}
 
 /* gate */
-html.gated body>main,html.gated .tabbar,html.gated .action-bar,html.gated #console,html.gated #console-backdrop{display:none!important}
+html.gated body>main,html.gated .tabbar,html.gated .action-bar,html.gated #console,html.gated #console-backdrop,html.gated #signer-choice,html.gated #signer-choice-backdrop{display:none!important}
 #gate{position:fixed;inset:0;z-index:100;background:var(--bg);overflow:auto;display:flex;padding:calc(28px + env(safe-area-inset-top,0px)) 16px calc(28px + env(safe-area-inset-bottom,0px))}
 .gate-box{margin:auto;width:100%;max-width:420px;text-align:center}
 .gate-icon{border-radius:20px;margin-bottom:18px}

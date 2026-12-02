@@ -36,7 +36,7 @@
     '<h3>How it works</h3>' +
     '<ol><li>Choose your IPA file or paste a direct link.</li>' +
     '<li>Add your certificate, its password and your provisioning profile.</li>' +
-    '<li>Tap <b>Sign IPA</b>, then open the install link in Safari.</li></ol>' +
+    '<li>Tap <b>Sign IPA</b>, choose a signing service, then open the install link in Safari.</li></ol>' +
     '<h3>Open source</h3>' +
     '<p>SignHub is open source. You can read the code on <a href="https://github.com/suleyman13900/SignHub" target="_blank" rel="noopener">GitHub</a>.</p>' +
     '<button type="button" id="gate-continue" class="gate-continue">Continue on the web</button>';
