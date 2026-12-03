@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">SignHub banner</title>
+  <desc id="desc">SignHub banner with logo, tagline and signing service labels.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10131a"/>
+      <stop offset="1" stop-color="#191f2b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6d8cff"/>
+      <stop offset="0.55" stop-color="#9b7bff"/>
+      <stop offset="1" stop-color="#4fd1c5"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.2" cy="0.5" r="0.7">
+      <stop offset="0" stop-color="#6d8cff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#6d8cff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#halo)"/>
+  <g transform="translate(96 168) scale(0.59375)">
+    <rect width="512" height="512" rx="112" fill="#0b0e15" stroke="#30394a" stroke-width="6"/>
+    <path d="M349 141 C326 111 280 104 250 124 C220 144 227 181 257 195 L302 213 C333 227 342 258 322 281 C298 309 251 313 219 290"
+          fill="none" stroke="url(#accent)" stroke-width="34" stroke-linecap="round"/>
+    <circle cx="362" cy="350" r="58" fill="#10131a" stroke="#2f6b4a" stroke-width="6"/>
+    <path d="M336 350 L356 370 L392 328" fill="none" stroke="#7ee2a0" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="430" y="270" font-family="Segoe UI, system-ui, sans-serif" font-size="112" font-weight="800" fill="#f4f6fb">SignHub</text>
+  <text x="436" y="338" font-family="Segoe UI, system-ui, sans-serif" font-size="40" font-weight="600" fill="#aab4c5">Sign. Install. Manage.</text>
+  <g font-family="Segoe UI, system-ui, sans-serif" font-size="24" font-weight="700">
+    <rect x="436" y="400" width="250" height="54" rx="27" fill="#222b3d" stroke="#30394a"/>
+    <text x="561" y="435" text-anchor="middle" fill="#6d8cff">PRIVATE BROKER</text>
+    <rect x="704" y="400" width="274" height="54" rx="27" fill="#222b3d" stroke="#30394a"/>
+    <text x="841" y="435" text-anchor="middle" fill="#9b7bff">NEXSIDELOADING</text>
+    <rect x="996" y="400" width="202" height="54" rx="27" fill="#182a22" stroke="#2f6b4a"/>
+    <text x="1097" y="435" text-anchor="middle" fill="#7ee2a0">OTA INSTALL</text>
+  </g>
+  <text x="436" y="520" font-family="Segoe UI, system-ui, sans-serif" font-size="22" fill="#778398">iOS · iPadOS · Cloudflare Workers · GitHub Actions</text>
+</svg>
